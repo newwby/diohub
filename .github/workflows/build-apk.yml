@@ -1,0 +1,78 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Submodules are declared with SSH URLs; use HTTPS instead.
+      - name: Fetch submodules
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --recursive
+
+      # pubspec points at a sibling dir that is not in this repo; use pub.dev version.
+      - name: Replace missing local animated_theme_switcher
+        run: |
+          sed -i '/animated_theme_switcher:/{n;s|.*|    version: any|}' pubspec.yaml
+          sed -n 10,16p pubspec.yaml
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Write OAuth keys (from repo secrets)
+        env:
+          GH_CLIENT_ID: ${{ secrets.GH_OAUTH_CLIENT_ID }}
+          GH_CLIENT_SECRET: ${{ secrets.GH_OAUTH_CLIENT_SECRET }}
+        run: |
+          test -n "$GH_CLIENT_ID" && test -n "$GH_CLIENT_SECRET" || { echo "Missing GH_OAUTH_CLIENT_ID / GH_OAUTH_CLIENT_SECRET secrets"; exit 1; }
+          cat > lib/app/keys.dart <<DART
+          class PrivateKeys {
+            static const clientID = '$GH_CLIENT_ID';
+            static const clientSecret = '$GH_CLIENT_SECRET';
+          }
+          DART
+          sed -i 's/^          //' lib/app/keys.dart
+
+      - run: flutter pub get
+      - run: dart run build_runner build --delete-conflicting-outputs
+
+      # Debug-signed so it installs without a keystore.
+      - name: Build APK
+        run: flutter build apk --debug --flavor dev --target-platform android-arm64
+
+      - name: Collect APK
+        run: |
+          mkdir out
+          cp "$(find build/app/outputs -name '*.apk' | head -n1)" out/diohub.apk
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diohub-apk
+          path: out/diohub.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk-latest --yes --cleanup-tag || true
+          gh release create apk-latest out/diohub.apk --prerelease \
+            --title "DioHub APK (latest build)" --notes "Debug-signed arm64 build of $GITHUB_SHA"
