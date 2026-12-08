@@ -19,7 +19,10 @@ jobs:
       - name: Fetch submodules
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --recursive
+          # appauth_ios is an iOS-only gitlink with no .gitmodules entry; skip it.
+          for p in $(git config -f .gitmodules --get-regexp '\.path$' | awk '{print $2}'); do
+            git submodule update --init --recursive -- "$p"
+          done
 
       # pubspec points at a sibling dir that is not in this repo; use pub.dev version.
       - name: Replace missing local animated_theme_switcher
